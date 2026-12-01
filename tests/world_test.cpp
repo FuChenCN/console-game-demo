@@ -427,6 +427,24 @@ int main(){
         check("remain equals the sum of pool remaining", sumRemaining(w) == w.remainResource);
     }
 
+    printf("\n=== ore scan respects range, kind and depletion ===\n");
+    {
+        World w;
+        w.init(100, 1, 1, 1u);
+        const int targetX = cellX(w, w.pools.front().cells.front());
+        const int direction = targetX < 50 ? 1 : -1;
+        const int boundary = targetX + direction * ORE_SCAN_RADIUS;
+        const auto found = w.scanOre(boundary, 0, OreKind::Iron);
+        check("ore is found at the inclusive range limit",
+              found && found->x == targetX && found->y == 0);
+        check("ore one step beyond the limit is not found",
+              !w.scanOre(boundary + direction, 0, OreKind::Iron));
+        check("different ore kind is not returned",
+              !w.scanOre(targetX, 0, OreKind::Copper));
+        drainCell(w, targetX, 0);
+        check("exhausted ore is not returned", !w.scanOre(targetX, 0, OreKind::Iron));
+    }
+
     printf("\n=== placeRig: keeps the ore under the rig, refuses invalid spots ===\n");
     {
         World w;
@@ -504,17 +522,28 @@ int main(){
         check("the cell finally disappears", w.oreLeft[expected] == 0);
         check("pool remaining tracks the whole cell", pool.remaining == poolBefore - ORE_PER_CELL);
 
+        const uint32_t next = nearestCell(w, pool, rig.x, rig.y);
+        check("rig switches to the nearest live cell after depletion",
+              w.advanceRigs(now, 1000).total() == 1 && w.oreLeft[next] == ORE_PER_CELL - 1);
+        now += 1000;
+        pool.nextRegrowAt = now;
+        check("the closer foundation cell regrows",
+              w.updatePools(now) == 1 && w.oreLeft[expected] == ORE_PER_CELL);
+        check("rig switches back to the closer cell while the old target still has ore",
+              w.advanceRigs(now, 1000).total() == 1 && w.oreLeft[expected] == ORE_PER_CELL - 1 &&
+              w.oreLeft[next] == ORE_PER_CELL - 1);
+
         drainPool(w, pool);
         check("pool drained", pool.remaining == 0);
-        rig.nextAt = 100000;
-        check("idle rig mines nothing", w.advanceRigs(100000, 1000).total() == 0);
-        check("idle rig still reschedules", rig.nextAt == 101000);
+        now += 1000;
+        check("idle rig mines nothing", w.advanceRigs(now, 1000).total() == 0);
+        check("idle rig still reschedules", rig.nextAt == now + 1000);
 
         //池子回一格(满 100)之后,矿机又能接着挖。
-        pool.nextRegrowAt = 200000;
-        check("one cell regrown", w.updatePools(200000) == 1);
-        rig.nextAt = 200000;
-        check("rig picks the regrown cell", w.advanceRigs(200000, 1000).total() == 1);
+        now += 1000;
+        pool.nextRegrowAt = now;
+        check("one cell regrown", w.updatePools(now) == 1);
+        check("rig picks the regrown cell", w.advanceRigs(now, 1000).total() == 1);
     }
 
     printf("\n=== relayout rebuilds pools and drops rigs ===\n");

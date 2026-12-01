@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,11 @@ struct Recipe{
     int costTin;
     int cap;
     int* owned;
+};
+
+struct OreScan{
+    OreKind kind;
+    optional<OrePosition> target;
 };
 
 int main(){
@@ -188,6 +194,7 @@ int main(){
     string craftNotice = "Up/Down select, Enter craft";
     string playNotice;                              //采集场景的放置反馈(2.5 秒后自动消失)
     unsigned long long playNoticeUntil = 0;
+    optional<OreScan> scan;
     //调试模式的开门短语。存大写,因为字母键的 wVirtualKeyCode 本身就是大写码,与 Shift 无关。
     const string DEBUG_PHRASE = "OWOISHERE";
     string debugBuffer;             //最近按下的几个字母,只留够匹配短语的长度
@@ -298,11 +305,13 @@ int main(){
                     //密度调完立刻重铺整张图,否则要等资源自己见底才看得出效果。
                     world.resourceRate++;
                     world.relayout();
+                    scan.reset();
                     debugActed = true;
                 }
                 if(code == 'Y' && world.resourceRate > 0){
                     world.resourceRate--;
                     world.relayout();
+                    scan.reset();
                     debugActed = true;
                 }
             }
@@ -318,6 +327,15 @@ int main(){
                 if(code == 'S') y = min(world.height - 1, y + repeat);
                 if(code == 'A') x = max(0, x - repeat);
                 if(code == 'D') x = min(world.width - 1, x + repeat);
+                if(code >= '1' && code < '1' + ORE_KIND_COUNT){
+                    const auto kind = static_cast<OreKind>(code - '1');
+                    scan = OreScan{kind, world.scanOre(x, y, kind)};
+                    uiActed = true;
+                }
+                if(code == '0' && scan){
+                    scan.reset();
+                    uiActed = true;
+                }
                 if(code == 'E' || code == VK_SPACE){
                     OreKind kind;
                     if(world.oreKindAt(x, y, kind) && world.collectAt(x, y)){
@@ -475,7 +493,7 @@ int main(){
                 //每个地图格占 2 个屏幕列(Fe/Cu/Sn 两个字),所以横向能看到的格子数只有列数的一半。
                 int available = width - (sidebar ? 31 : 0);
                 int viewW = min(world.width, available / CELL_COLS);
-                int viewH = min(world.height, height - (sidebar ? 0 : 6));
+                int viewH = min(world.height, height - (sidebar ? 0 : 7));
                 int cameraX = clamp(x - viewW / 2, 0, world.width - viewW);
                 int cameraY = clamp(y - viewH / 2, 0, world.height - viewH);
                 //一个 token 固定占 CELL_COLS 列,短符号右补空格。
@@ -521,6 +539,37 @@ int main(){
                                         world.pools[rig.pool - 1].remaining > 0;
                     writeToken(screenX, screenY, "Rg", hasOre ? RIG_ATTR : RIG_ATTR_IDLE);
                 }
+
+                string scanText = "1-5 Scan: Fe/Cu/Sn/ST/C";
+                if(scan){
+                    scanText = "Scan " + ORE_LABELS[static_cast<int>(scan->kind)] + ":";
+                    if(!scan->target){
+                        scanText += " none within " + to_string(ORE_SCAN_RADIUS);
+                    }
+                    else if(!world.hasResource(scan->target->x, scan->target->y)){
+                        scanText += " depleted - rescan";
+                    }
+                    else{
+                        const auto [targetX, targetY] = *scan->target;
+                        const int dx = targetX - x;
+                        const int dy = targetY - y;
+                        if(dx == 0 && dy == 0)
+                            scanText += " here";
+                        if(dx != 0)
+                            scanText += (dx < 0 ? " W" : " E") + to_string(abs(dx));
+                        if(dy != 0)
+                            scanText += (dy < 0 ? " N" : " S") + to_string(abs(dy));
+
+                        const int mapCol = targetX - cameraX;
+                        const int mapRow = targetY - cameraY;
+                        if(mapCol >= 0 && mapCol < viewW && mapRow >= 0 && mapRow < viewH){
+                            const int offset = mapRow * width + mapCol * CELL_COLS;
+                            for(int col = 0; col < CELL_COLS; col++)
+                                frame[offset + col].Attributes |= BACKGROUND_BLUE;
+                        }
+                    }
+                }
+
                 string position = "X:" + to_string(x) + " Y:" + to_string(y);
                 if(sidebar){
                     for(int row = 0; row < height; row++)
@@ -568,9 +617,10 @@ int main(){
                     writeText(column, 10,
                               string("Speed:Lv") + to_string(speedLevel) + " " +
                               speedText + "/step", infoWidth);
+                    writeText(column, 11, scanText, infoWidth);
                     //调试状态标在侧栏,可用键也一并写出来,免得回头翻代码。
                     if(debugOn){
-                        int listRow = 11;
+                        int listRow = 12;
                         writeText(column, listRow, "DEBUG ON", infoWidth);
                         listRow++;
                         writeText(column, listRow, "# density:" + to_string(world.resourceRate) + "%", infoWidth);
@@ -611,6 +661,7 @@ int main(){
                               "Rigs:" + to_string(world.rigs.size()) + "/" + to_string(rigsOwned) +
                               " Lv" + to_string(speedLevel), width);
                     writeText(0, viewH + 5, "Right Bag  Enter Rig  Q Quit", width);
+                    writeText(0, viewH + 6, scanText, width);
                 }
             }
             else{
