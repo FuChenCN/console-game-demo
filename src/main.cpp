@@ -538,7 +538,7 @@ int main(){
                     if(underPool != 0 && static_cast<size_t>(underPool) <= world.pools.size()){
                         const OrePool& pool = world.pools[underPool - 1];
                         //低于 1/4 容量时整行变红,提醒这条脉快见底了。
-                        const int veinAttr = pool.remaining * 4 < pool.capacity
+                        const int veinAttr = 4LL * pool.remaining < pool.capacity
                                                  ? (FOREGROUND_RED | FOREGROUND_INTENSITY)
                                                  : -1;
                         writeText(column, 5,
