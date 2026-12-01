@@ -219,6 +219,30 @@ bool World::oreKindAt(int x, int y, OreKind& kind) const{
     return true;
 }
 
+std::optional<OrePosition> World::scanOre(int x, int y, OreKind kind) const{
+    if(!inBounds(x, y))
+        return std::nullopt;
+
+    std::optional<OrePosition> nearest;
+    int bestDistance = ORE_SCAN_RADIUS + 1;
+    for(int row = std::max(0, y - ORE_SCAN_RADIUS);
+        row <= std::min(height - 1, y + ORE_SCAN_RADIUS); row++){
+        const int dy = std::abs(row - y);
+        const int span = ORE_SCAN_RADIUS - dy;
+        for(int col = std::max(0, x - span); col <= std::min(width - 1, x + span); col++){
+            const uint16_t id = cells[cellIndex(col, row, width)];
+            if(id == 0 || pools[id - 1].kind != kind)
+                continue;
+            const int distance = std::abs(col - x) + dy;
+            if(distance < bestDistance){
+                bestDistance = distance;
+                nearest = OrePosition{col, row};
+            }
+        }
+    }
+    return nearest;
+}
+
 bool World::collectAt(int x, int y){
     if(!hasResource(x, y))
         return false;
@@ -252,6 +276,7 @@ int World::updatePools(unsigned long long now){
                 oreLeft[idx] = ORE_PER_CELL;
                 pool.remaining += ORE_PER_CELL;
                 remainResource += ORE_PER_CELL;
+                pool.regrowthVersion++;
                 grown++;
                 break;
             }
@@ -264,14 +289,16 @@ bool World::placeRig(int x, int y, unsigned long long now, int stepMs){
     if(!inBounds(x, y) || stepMs <= 0)
         return false;
     const size_t idx = cellIndex(x, y, width);
-    if(cells[idx] == 0)
+    const uint16_t id = cells[idx];
+    if(id == 0)
         return false;
     for(const Rig& rig : rigs){
         if(rig.x == x && rig.y == y)
             return false;
     }
     //矿机只占这一格,不采地基:数据留在池里,落地后按正常节奏从脚下开始挖。
-    rigs.push_back(Rig{x, y, cells[idx], now + static_cast<unsigned long long>(stepMs)});
+    rigs.push_back(Rig{x, y, id, now + static_cast<unsigned long long>(stepMs),
+                       static_cast<uint32_t>(idx), pools[id - 1].regrowthVersion});
     return true;
 }
 
@@ -288,27 +315,29 @@ OreYield World::advanceRigs(unsigned long long now, int stepMs){
         if(pool.remaining <= 0)
             continue;
 
-        //取池子里离矿机最近的一格,每出手扣它 1 个数据;扣到 0 这格才消失。
-        uint32_t best = 0;
-        int bestDistance = std::numeric_limits<int>::max();
-        for(const uint32_t idx : pool.cells){
-            if(cells[idx] != pool.id)
-                continue;
-            const int cx = static_cast<int>(idx % static_cast<uint32_t>(width));
-            const int cy = static_cast<int>(idx / static_cast<uint32_t>(width));
-            const int distance = std::abs(cx - rig.x) + std::abs(cy - rig.y);
-            if(distance < bestDistance){
-                bestDistance = distance;
-                best = idx;
+        //目标挖空或矿池回填后才重找,因为回填可能恢复更近的矿格。
+        if(cells[rig.targetCell] != pool.id || rig.targetVersion != pool.regrowthVersion){
+            int bestDistance = std::numeric_limits<int>::max();
+            for(const uint32_t idx : pool.cells){
+                if(cells[idx] != pool.id)
+                    continue;
+                const int cx = static_cast<int>(idx % static_cast<uint32_t>(width));
+                const int cy = static_cast<int>(idx / static_cast<uint32_t>(width));
+                const int distance = std::abs(cx - rig.x) + std::abs(cy - rig.y);
+                if(distance < bestDistance){
+                    bestDistance = distance;
+                    rig.targetCell = idx;
+                }
             }
+            if(bestDistance == std::numeric_limits<int>::max())
+                continue;
+            rig.targetVersion = pool.regrowthVersion;
         }
-        if(bestDistance == std::numeric_limits<int>::max())
-            continue;
-        oreLeft[best]--;
+        oreLeft[rig.targetCell]--;
         pool.remaining--;
         remainResource--;
-        if(oreLeft[best] == 0)
-            cells[best] = 0;
+        if(oreLeft[rig.targetCell] == 0)
+            cells[rig.targetCell] = 0;
         collected.add(pool.kind);
     }
     return collected;

@@ -2,6 +2,7 @@
 #define PYS_GAME_WORLD_H
 
 #include <cstdint>
+#include <optional>
 #include <random>
 #include <vector>
 
@@ -29,6 +30,12 @@ enum class OreKind : uint8_t{
 };
 
 inline constexpr int ORE_KIND_COUNT = 5;
+inline constexpr int ORE_SCAN_RADIUS = 48;
+
+struct OrePosition{
+    int x;
+    int y;
+};
 
 //一次出手挖到的东西,按矿种分开计数。玩家一次只挖 1 个,矿机一次也只挖 1 个,
 //但接口按"一捆产出"来设计,以后加范围开采或双倍产出不用改签名。
@@ -63,6 +70,7 @@ struct OrePool{
     int remaining;                    //剩余数据量,范围 0..capacity
     std::vector<uint32_t> cells;      //足迹(一维下标),生成顺序 + 后来补进来的格子
     unsigned long long nextRegrowAt;  //0 = 还没开始计时
+    uint32_t regrowthVersion = 0;
 };
 
 //放置式矿机:占一格,每隔 stepMs 从所属矿池里取走一格最近的矿。
@@ -71,6 +79,8 @@ struct Rig{
     int y;
     uint16_t pool;                    //所属矿池 id
     unsigned long long nextAt;        //下次允许出手的时刻
+    uint32_t targetCell;
+    uint32_t targetVersion;
 };
 
 //被模拟的世界:矿脉网格、剩余量、密度、矿机。
@@ -122,6 +132,9 @@ struct World{
 
     //这一格属于哪种矿;只有 hasResource 为真时返回 true。
     bool oreKindAt(int x, int y, OreKind& kind) const;
+
+    //按上下左右的移动步数找范围内最近的指定矿格。
+    std::optional<OrePosition> scanOre(int x, int y, OreKind kind) const;
 
     //采下脚下这一格:只有真的有资源才改动世界并返回 true。
     bool collectAt(int x, int y);
