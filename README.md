@@ -17,6 +17,17 @@ pwsh build.ps1    #递归收集 src 下所有 .cpp 一起编译,产物 .\PYS.exe
 
 拆分后**不要再单独编译某个文件**,那样链接不到其它编译单元的符号;旧任务 `C/C++:g++.exe build active file` 已从 `tasks.json` 移除。
 
+## 命令行
+
+```powershell
+.\PYS.exe --seed 12345                #复现同一张初始矿脉
+.\PYS.exe --size 1024x512             #地图尺寸,默认 512x512
+$env:PYS_SEED = "12345"; .\PYS.exe    #双击启动时没有 argv,走环境变量
+.\PYS.exe --help
+```
+
+调试面板(`owoishere`)会显示当前 `seed:`;把那个数填回 `--seed` 就能重开同一张图。尺寸或种子填错不会让程序崩:非法值会打印一行说明并回退,尺寸被 `World::init` 拒绝时回退默认规模。提示文字用英文,因为宿主终端常是 GBK/936,中文提示可能显示成乱码。
+
 ## 目录结构
 
 ```
@@ -24,12 +35,14 @@ src/
   main.cpp            组装与主循环:键盘分发、场景切换、背包/制作、矿机放置
   platform/           只碰 Windows 控制台 API 的部分
     console_ctrl.*    退出标志与 Ctrl+C / Ctrl+Break 回调
+    launch_args.*     命令行与环境变量里的地图尺寸、种子
   game/
     world.h/.cpp      被模拟的世界:矿脉生成、矿池储量与重生、矿机取矿、按矿种产出
   content/
     title_assets.*    标题页的字模、字母排布、色板与变色节奏
 tests/
   world_test.cpp      直接链接 src/game/world.cpp 的行为测试
+  launch_args_test.cpp 命令行与环境变量解析测试
 build.ps1             收集 src 下所有 .cpp 编译出 PYS.exe
 run_tests.ps1         编译并运行 tests/
 ```
@@ -42,7 +55,7 @@ run_tests.ps1         编译并运行 tests/
 pwsh run_tests.ps1
 ```
 
-`tests/` 下的用例直接链接 `src/game/world.cpp`,不开终端也不画屏幕,验证:矿脉从种子可复现、提高密度时旧格子仍被保留、矿池 id 与网格/数据量三方对账、每格 100 次采集才消失、采集/矿机同步扣池、每池 5 分钟补 1 个满格、100% 密度铺满、矿机放置(不结算资源)与取最近格、矿机空转与回填续挖、五类矿的前缀稳定、每格矿种可查、矿机产出按矿种分开、非法尺寸不污染状态。
+`tests/` 下的用例直接链接 `src/game/world.cpp`,不开终端也不画屏幕,验证:矿脉从种子可复现、提高密度时旧格子仍被保留、矿池 id 与网格/数据量三方对账、每格 100 次采集才消失、采集/矿机同步扣池、每池 5 分钟补 1 个满格、100% 密度铺满、矿机放置(不结算资源)与取最近格、矿机空转与回填续挖、五类矿的前缀稳定、每格矿种可查、矿机产出按矿种分开、非法尺寸不污染状态;`launch_args_test.cpp` 覆盖 `--seed` / `--size` / `PYS_SEED` 的解析与回落。
 
 判据: `src/game/` 里不该出现任何 Windows API(`windows.h`、`CHAR_INFO`、`VK_*`、`GetTickCount64`)。一旦出现,就说明有逻辑漏在那一层里,变成没法测试的代码。
 
