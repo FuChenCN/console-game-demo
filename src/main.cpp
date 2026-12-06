@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -14,8 +15,10 @@
 #include <vector>
 
 #include "platform/launch_args.h"    //命令行与环境变量里的地图尺寸、种子
+#include "platform/furnace_terminal.h" //合金炉的独立控制台窗口
 #include "platform/console_ctrl.h"   //退出标志与 Ctrl+C/Ctrl+Break 回调
 #include "game/world.h"              //矿脉、矿池和矿机
+#include "game/logistics.h"          //无人机基地与合金炉输入运输
 #include "content/title_assets.h"    //标题页的字模、色板与节奏
 
 using namespace std;
@@ -36,6 +39,11 @@ struct OreScan{
 };
 
 int main(int argc, char* argv[]){
+    //合金炉终端是这个 exe 的第二个实例:它有自己的新控制台,只画机器信息。
+    //必须在参数解析和控制台检查之前分流,不能把它当成游戏进程启动。
+    if(argc >= 3 && string(argv[1]) == "--af-terminal")
+        return furnaceTerminalRun(argv[2]);
+
     //帮助文字和参数提示都在取控制台句柄之前输出:它们不需要交互控制台,而且这几种情况本就该立刻退出。
     //文案用英文——宿主终端常是 GBK/936,中文提示有可能显示成乱码,而报错看不清比不报错更糟。
     const char* envSeed = getenv("PYS_SEED");
@@ -177,6 +185,7 @@ int main(int argc, char* argv[]){
     int scene = 2;
     int titlePhase = 0;                                        //当前颜色相位
     unsigned long long titleDeadline = GetTickCount64();       //下次推相位的时刻
+    unsigned long long lastDroneTick = GetTickCount64();       //无人机每帧的 delta 时间
     const int SPEED_MAX = 4;       //Rig Speedup 最高做到第 4 档
     //五档步长(毫秒),下标就是已购档数:第 0 档是初始的 1.0s 一格,买到第 4 档变 0.1s。
     const int RIG_SPEED_MS[SPEED_MAX + 1] = {1000, 750, 500, 250, 100};
@@ -203,6 +212,10 @@ int main(int argc, char* argv[]){
     const BYTE RIG_ATTR = FOREGROUND_RED | FOREGROUND_BLUE | FOREGROUND_INTENSITY;
     //矿池挖空后矿机只能空转:暗红,和"还在出矿"的品红分开。
     const BYTE RIG_ATTR_IDLE = FOREGROUND_RED;
+    //合金炉占位块:暗黄,和矿机/矿格都区分开。
+    const BYTE FURNACE_ATTR = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_INTENSITY;
+    const BYTE DRONE_BASE_ATTR = FOREGROUND_GREEN | FOREGROUND_BLUE | FOREGROUND_INTENSITY;
+    const BYTE DRONE_ATTR = FOREGROUND_GREEN | FOREGROUND_INTENSITY;
     //背包按矿种分开计数;制作扣对应矿种。
     int invIron = 0;
     int invCopper = 0;
@@ -210,10 +223,14 @@ int main(int argc, char* argv[]){
     int invStone = 0;
     int invCoal = 0;
     int rigsOwned = 0;          //已制作总数,包含已经放出去的
+    int furnacesOwned = 0;      //合金炉已制作总数,包含已经放出去的
+    int droneBasesOwned = 0;    //无人机基地已制作总数,包含已经放出去的
     int speedLevel = 0;         //0..SPEED_MAX
     //制作表驱动右栏:加一个配方只需多填一行,成本、上限、数量都跟着走。
     vector<Recipe> recipes = {
         {"Mining Rig", 60, 30, 10, 0, &rigsOwned},          //不限量,做多少都能备着
+        {"Alloy Furnace", 120, 60, 20, 0, &furnacesOwned},  //3x3 占位设备;成本先按两倍矿机估
+        {"Drone Base", 200, 100, 50, 0, &droneBasesOwned},  //3x3 基地,自带 8 架无人机
         {"Rig Speedup", 200, 100, 100, SPEED_MAX, &speedLevel},
     };
     int recipeSelection = 0;                        //制作面板光标
@@ -363,15 +380,38 @@ int main(int argc, char* argv[]){
                     uiActed = true;
                 }
                 if(code == 'E' || code == VK_SPACE){
-                    OreKind kind;
-                    if(world.oreKindAt(x, y, kind) && world.collectAt(x, y)){
-                        //按矿种入包:铁/铜/锡分开记。
-                        switch(kind){
-                        case OreKind::Iron: invIron++; break;
-                        case OreKind::Copper: invCopper++; break;
-                        case OreKind::Tin: invTin++; break;
-                        case OreKind::Stone: invStone++; break;
-                        case OreKind::Coal: invCoal++; break;
+                    bool openedTerminal = false;
+                    if(code == 'E'){
+                        Furnace* furnace = world.furnaceAt(x, y);
+                        if(furnace != nullptr){
+                            if(furnaceTerminalFurnaceId() == furnace->id){
+                                furnaceTerminalFocus();
+                                playNotice = "AF terminal already open";
+                            }
+                            else if(furnaceTerminalLaunch(furnace->id, furnace->x, furnace->y,
+                                                          furnace->recipeMask,
+                                                          furnace->requestInput)){
+                                playNotice = "AF terminal opened";
+                            }
+                            else{
+                                playNotice = "Could not open AF terminal";
+                            }
+                            playNoticeUntil = GetTickCount64() + 2500;
+                            uiActed = true;
+                            openedTerminal = true;
+                        }
+                    }
+                    if(!openedTerminal){
+                        OreKind kind;
+                        if(world.oreKindAt(x, y, kind) && world.collectAt(x, y)){
+                            //按矿种入包:铁/铜/锡分开记。
+                            switch(kind){
+                            case OreKind::Iron: invIron++; break;
+                            case OreKind::Copper: invCopper++; break;
+                            case OreKind::Tin: invTin++; break;
+                            case OreKind::Stone: invStone++; break;
+                            case OreKind::Coal: invCoal++; break;
+                            }
                         }
                     }
                 }
@@ -392,6 +432,40 @@ int main(int argc, char* argv[]){
                     }
                     else{
                         playNotice = "There is already a rig here";
+                    }
+                    playNoticeUntil = now + 2500;
+                    uiActed = true;
+                }
+                if(code == 'G'){
+                    const unsigned long long now = GetTickCount64();
+                    const int owned = furnacesOwned;
+                    const int placed = static_cast<int>(world.furnaces.size());
+                    if(placed >= owned){
+                        playNotice = "No furnace: craft one in the bag";
+                    }
+                    else{
+                        const int id = world.placeFurnace(x, y);
+                        if(id != 0)
+                            playNotice = "AF placed, spare:" + to_string(owned - placed - 1);
+                        else
+                            playNotice = "Need a clear 3x3 area";
+                    }
+                    playNoticeUntil = now + 2500;
+                    uiActed = true;
+                }
+                if(code == 'B'){
+                    const unsigned long long now = GetTickCount64();
+                    const int owned = droneBasesOwned;
+                    const int placed = static_cast<int>(world.droneBases.size());
+                    if(placed >= owned){
+                        playNotice = "No drone base: craft one in the bag";
+                    }
+                    else{
+                        const int id = world.placeDroneBase(x, y);
+                        if(id != 0)
+                            playNotice = "DB placed, spare:" + to_string(owned - placed - 1);
+                        else
+                            playNotice = "Need a clear 3x3 area";
                     }
                     playNoticeUntil = now + 2500;
                     uiActed = true;
@@ -433,18 +507,47 @@ int main(int argc, char* argv[]){
                 uiActed = true;
             }
         }
+        //独立终端窗口可能改了配方白名单:每帧同步回炉子,同时更新心跳/输出缓冲。
+        {
+            int terminalFurnace = 0;
+            uint8_t terminalRecipes = 0;
+            bool terminalRequest = false;
+            furnaceTerminalPoll(terminalFurnace, terminalRecipes, terminalRequest);
+            if(terminalFurnace != 0){
+                bool found = false;
+                for(Furnace& furnace : world.furnaces){
+                    if(furnace.id == terminalFurnace){
+                        furnace.recipeMask = terminalRecipes;
+                        furnace.requestInput = terminalRequest;
+                        furnaceTerminalPublishState(furnace.outputBronze,
+                                                    furnace.inputCopper,
+                                                    furnace.inputTin);
+                        found = true;
+                        break;
+                    }
+                }
+                //T/Y 重铺会清空炉子:旧窗口不再对应任何机器,直接关掉。
+                if(!found)
+                    furnaceTerminalShutdown();
+            }
+        }
         //矿池和矿机只在采集场景运转;切到背包时冻住,不会在看不见的地方偷偷产出。
         if(canPlay && scene == 0){
             const unsigned long long now = GetTickCount64();
             //先按 5 分钟节奏给未满的池补一格,再让到点的矿机出手。
             const int grown = world.updatePools(now);
             const OreYield mined = world.advanceRigs(now, RIG_SPEED_MS[speedLevel]);
+            const unsigned long long droneNow = GetTickCount64();
+            const float droneDelta = static_cast<float>(droneNow - lastDroneTick) / 1000.0f;
+            lastDroneTick = droneNow;
+            const bool dronesChanged = updateDroneLogistics(world, x, y, invCopper, invTin,
+                                                            droneDelta);
             invIron += mined.iron;
             invCopper += mined.copper;
             invTin += mined.tin;
             invStone += mined.stone;
             invCoal += mined.coal;
-            poolActed = (grown > 0) || (mined.total() > 0);
+            poolActed = (grown > 0) || (mined.total() > 0) || dronesChanged;
             if(!playNotice.empty() && now >= playNoticeUntil){
                 playNotice.clear();
                 uiActed = true;
@@ -528,6 +631,46 @@ int main(int argc, char* argv[]){
                         setCell(column + i, row,
                                 i < static_cast<int>(text.size()) ? text[i] : ' ', attr);
                 };
+                //合金炉先画:3x3 格在屏幕上占 6x3 字符,中间的 AF 会被玩家 @ 盖住。
+                //炉子所在格没有矿,后面的矿格循环只跳过空格,不会把这块擦掉。
+                static const char FURNACE_ART[FURNACE_SIZE][FURNACE_SIZE * CELL_COLS] = {
+                    {'+', '-', 'A', 'F', '-', '+'},
+                    {'|', ' ', ' ', ' ', ' ', '|'},
+                    {'+', '-', '-', '-', '-', '+'},
+                };
+                for(const Furnace& furnace : world.furnaces){
+                    const int left = furnace.x - FURNACE_SIZE / 2;
+                    const int top = furnace.y - FURNACE_SIZE / 2;
+                    for(int r = 0; r < FURNACE_SIZE; r++){
+                        for(int c = 0; c < FURNACE_SIZE * CELL_COLS; c++){
+                            const int screenX = (left - cameraX) * CELL_COLS + c;
+                            const int screenY = (top + r) - cameraY;
+                            if(screenX < 0 || screenX >= viewW * CELL_COLS ||
+                               screenY < 0 || screenY >= viewH)
+                                continue;
+                            setCell(screenX, screenY, FURNACE_ART[r][c], FURNACE_ATTR);
+                        }
+                    }
+                }
+                static const char DRONE_BASE_ART[DRONE_BASE_SIZE][DRONE_BASE_SIZE * CELL_COLS] = {
+                    {'+', '-', 'D', 'B', '-', '+'},
+                    {'|', ' ', ' ', ' ', ' ', '|'},
+                    {'+', '-', '-', '-', '-', '+'},
+                };
+                for(const DroneBase& base : world.droneBases){
+                    const int left = base.x - DRONE_BASE_SIZE / 2;
+                    const int top = base.y - DRONE_BASE_SIZE / 2;
+                    for(int r = 0; r < DRONE_BASE_SIZE; r++){
+                        for(int c = 0; c < DRONE_BASE_SIZE * CELL_COLS; c++){
+                            const int screenX = (left - cameraX) * CELL_COLS + c;
+                            const int screenY = (top + r) - cameraY;
+                            if(screenX < 0 || screenX >= viewW * CELL_COLS ||
+                               screenY < 0 || screenY >= viewH)
+                                continue;
+                            setCell(screenX, screenY, DRONE_BASE_ART[r][c], DRONE_BASE_ATTR);
+                        }
+                    }
+                }
                 for(int row = 0; row < viewH; row++){
                     for(int cell = 0; cell < viewW; cell++){
                         const int screenX = cell * CELL_COLS;
@@ -564,6 +707,23 @@ int main(int argc, char* argv[]){
                                         static_cast<size_t>(rig.pool) <= world.pools.size() &&
                                         world.pools[rig.pool - 1].remaining > 0;
                     writeToken(screenX, screenY, "Rg", hasOre ? RIG_ATTR : RIG_ATTR_IDLE);
+                }
+                //在飞的无人机画在矿机之上、玩家之下;停机的无人机不画。
+                for(const DroneBase& base : world.droneBases){
+                    for(const Drone& drone : base.drones){
+                        if(drone.state == DroneState::idle)
+                            continue;
+                        const int mapX = static_cast<int>(std::lround(drone.x));
+                        const int mapY = static_cast<int>(std::lround(drone.y));
+                        if(mapX == x && mapY == y)
+                            continue;
+                        if(mapX < cameraX || mapX >= cameraX + viewW ||
+                           mapY < cameraY || mapY >= cameraY + viewH)
+                            continue;
+                        const int screenX = (mapX - cameraX) * CELL_COLS;
+                        const int screenY = mapY - cameraY;
+                        writeToken(screenX, screenY, string(1, drone.glyph ? '+' : 'x'), DRONE_ATTR);
+                    }
                 }
 
                 string scanText = "1-5 Scan: Fe/Cu/Sn/ST/C";
@@ -625,7 +785,7 @@ int main(int argc, char* argv[]){
                     else
                         writeText(column, 5, "Vein:-", infoWidth);
                     writeText(column, 6, "WASD Move  E/Space Collect", infoWidth);
-                    writeText(column, 7, "Right Bag  Enter Rig  Q Quit", infoWidth);
+                    writeText(column, 7, "Enter Rig  G AF  B DB  Bag", infoWidth);
                     if(!playNotice.empty())
                         writeText(column, 8, playNotice, infoWidth);
                     else
@@ -686,7 +846,7 @@ int main(int argc, char* argv[]){
                     writeText(0, viewH + 4,
                               "Rigs:" + to_string(world.rigs.size()) + "/" + to_string(rigsOwned) +
                               " Lv" + to_string(speedLevel), width);
-                    writeText(0, viewH + 5, "Right Bag  Enter Rig  Q Quit", width);
+                    writeText(0, viewH + 5, "Bag> Enter Rig G AF B DB Q", width);
                     writeText(0, viewH + 6, scanText, width);
                 }
             }
@@ -712,6 +872,11 @@ int main(int argc, char* argv[]){
                     writeText(0, 8, "Rigs   :" + to_string(world.rigs.size()) + "/" + to_string(rigsOwned), bagWidth);
                     writeText(0, 9, "Speed  :Lv" + to_string(speedLevel) + " " + speedText, bagWidth);
                     writeText(0, 10, "Spare  :" + to_string(rigsOwned - static_cast<int>(world.rigs.size())), bagWidth);
+                    writeText(0, 11,
+                              "AF:" + to_string(world.furnaces.size()) + "/" +
+                              to_string(furnacesOwned) + " DB:" +
+                              to_string(world.droneBases.size()) + "/" +
+                              to_string(droneBasesOwned), bagWidth);
                     for(int row = 0; row < height; row++)
                         setCell(bagWidth, row, '|');
                 }
@@ -719,13 +884,16 @@ int main(int argc, char* argv[]){
                     writeText(0, 0, "========== BAG ==========", width);
                     writeText(0, 1, "Fe:" + to_string(invIron) + " Cu:" + to_string(invCopper), width);
                     writeText(0, 2, "Sn:" + to_string(invTin) + " C:" + to_string(invCoal), width);
-                    writeText(0, 3, "Stone:" + to_string(invStone), width);
-                    writeText(0, 4, "Total:" + to_string(invTotal), width);
-                    writeText(0, 5, "Rigs :" + to_string(world.rigs.size()) + "/" + to_string(rigsOwned), width);
-                    writeText(0, 6, "Speed:Lv" + to_string(speedLevel) + " " + speedText, width);
+                    writeText(0, 3, "Stone:" + to_string(invStone) + " Total:" + to_string(invTotal), width);
+                    writeText(0, 4,
+                              "Rigs:" + to_string(world.rigs.size()) + "/" + to_string(rigsOwned) +
+                              " AF:" + to_string(world.furnaces.size()) + "/" + to_string(furnacesOwned) +
+                              " DB:" + to_string(world.droneBases.size()) + "/" + to_string(droneBasesOwned),
+                              width);
+                    writeText(0, 5, "Speed:Lv" + to_string(speedLevel) + " " + speedText, width);
                 }
 
-                const int base = split ? 0 : 7;
+                const int base = split ? 0 : 6;
                 writeText(craftColumn, base, "========== CRAFT ==========", craftWidth);
                 for(int index = 0; index < static_cast<int>(recipes.size()); index++){
                     const Recipe& recipe = recipes[index];
@@ -739,11 +907,9 @@ int main(int argc, char* argv[]){
                         else
                             line += speedRecipe ? "  Lv" + to_string(*recipe.owned)
                                                 : "  x" + to_string(*recipe.owned);
-                        writeText(craftColumn, base + 2 + index * 3, line, craftWidth);
-                        writeText(craftColumn, base + 3 + index * 3,
-                                  "     " + to_string(recipe.costIron) + "Fe " +
-                                  to_string(recipe.costCopper) + "Cu " +
-                                  to_string(recipe.costTin) + "Sn", craftWidth);
+                        line += "  " + to_string(recipe.costIron) + "/" +
+                                to_string(recipe.costCopper) + "/" + to_string(recipe.costTin);
+                        writeText(craftColumn, base + 2 + index, line, craftWidth);
                     }
                     else{
                         //窄窗口:配方压成一行,成本用斜杠分隔,放不下数量就不显示。
@@ -753,20 +919,22 @@ int main(int argc, char* argv[]){
                         writeText(craftColumn, base + 1 + index, line, craftWidth);
                     }
                 }
-                const int noticeRow = split ? base + 8 : base + 3;
+                const int noticeRow = split
+                    ? base + 2 + static_cast<int>(recipes.size()) + 1
+                    : base + 1 + static_cast<int>(recipes.size());
                 writeText(craftColumn, noticeRow, craftNotice, craftWidth);
                 if(split){
-                    writeText(craftColumn, base + 10, "Up/Down Select  Enter Craft", craftWidth);
-                    writeText(craftColumn, base + 11, "Left Game   Q Quit", craftWidth);
+                    writeText(craftColumn, base + 9, "Up/Down Select  Enter Craft", craftWidth);
+                    writeText(craftColumn, base + 10, "Left Game   Q Quit", craftWidth);
                 }
-                else{
-                    writeText(craftColumn, base + 4, "W/S Pick Enter Craft Left Q Quit", craftWidth);
-                }
+                //窄窗口 12 行已经排满,不再追加一行按键提示;操作见 README。
             }
         }
         present();
         Sleep(30);
     }
+    //游戏退出时也关掉合金炉终端,避免留下一个孤儿控制台窗口。
+    furnaceTerminalShutdown();
     //两种退出方式共用此路径,只清除当前可见区域,保留终端滚动历史。
     CONSOLE_SCREEN_BUFFER_INFO exitInfo;
     if(GetConsoleScreenBufferInfo(hConsole, &exitInfo)){
