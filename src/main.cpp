@@ -51,6 +51,8 @@ int main(int argc, char* argv[]){
                                             const_cast<const char* const*>(argv),
                                             envSeed ? envSeed : "",
                                             static_cast<uint32_t>(time(nullptr)));
+    if(!options.notice.empty())
+        fputs(("PYS: " + options.notice + "\n").c_str(), stderr);
     if(options.showHelp){
         fputs("PYS - console automation game demo\n", stderr);
         fputs("usage: PYS [--seed N] [--size WIDTHxHEIGHT] [--help]\n", stderr);
@@ -58,8 +60,6 @@ int main(int argc, char* argv[]){
         fprintf(stderr, "  --size WxH  map size, default %dx%d\n", DEFAULT_MAP_W, DEFAULT_MAP_H);
         return 0;
     }
-    if(!options.notice.empty())
-        fputs(("PYS: " + options.notice + "\n").c_str(), stderr);
 
     HANDLE hConsole = GetStdHandle(STD_OUTPUT_HANDLE);
     HANDLE hInput = GetStdHandle(STD_INPUT_HANDLE);

@@ -79,6 +79,27 @@ int main(){
               w.droneBases[0].drones[0].x == 8.0f && w.droneBases[0].drones[0].y == 8.0f);
     }
 
+    printf("\n=== dispatch skips a busy base ===\n");
+    {
+        World w;
+        w.init(64, 32, 0, 5u);
+        w.placeDroneBase(10, 10);
+        w.placeDroneBase(15, 10);
+        w.placeFurnace(20, 10);
+        w.furnaces.front().requestInput = true;
+        for(Drone& drone : w.droneBases.front().drones){
+            drone.state = DroneState::toBase;
+            drone.y += 5;
+        }
+
+        int copper = 3;
+        int tin = 1;
+        run(w, 15, 10, copper, tin, 1);
+        const Drone& assigned = w.droneBases.back().drones.front();
+        check("second base dispatches its idle drone",
+              assigned.state == DroneState::toPickup && assigned.targetFurnace == w.furnaces.front().id);
+    }
+
     printf("\nfailed checks: %d\n", failures);
     return failures == 0 ? 0 : 1;
 }

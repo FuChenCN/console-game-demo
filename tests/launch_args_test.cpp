@@ -43,6 +43,12 @@ int main(){
         LaunchOptions tail = run({"--seed"}, "", 4242u);
         check("option with no value is reported", !tail.notice.empty());
         check("option with no value keeps the clock seed", tail.seed == 4242u);
+        LaunchOptions negative = run({"--seed", "-1"}, "77", 4242u);
+        check("negative seed is rejected", negative.seed == 4242u && !negative.notice.empty());
+        LaunchOptions maxSeed = run({"--seed", "4294967295"}, "", 4242u);
+        check("maximum unsigned seed is accepted", maxSeed.seed == UINT32_MAX && maxSeed.notice.empty());
+        LaunchOptions overflow = run({"--seed", "4294967296"}, "", 4242u);
+        check("seed above uint32 range is rejected", overflow.seed == 4242u && !overflow.notice.empty());
     }
 
     printf("\n=== PYS_SEED ===\n");
@@ -52,6 +58,8 @@ int main(){
         LaunchOptions badEnv = run({}, "oops", 4242u);
         check("bad env is reported", !badEnv.notice.empty());
         check("bad env falls back to clock", badEnv.seed == 4242u);
+        LaunchOptions negativeEnv = run({}, "-1", 4242u);
+        check("negative env seed is rejected", negativeEnv.seed == 4242u && !negativeEnv.notice.empty());
     }
 
     printf("\n=== --size ===\n");
@@ -71,12 +79,19 @@ int main(){
         check("malformed size falls back to default (not given)", junk.sizeGiven == false);
         LaunchOptions noX = run({"--size", "512"}, "", 1u);
         check("missing separator is reported", !noX.notice.empty());
+        LaunchOptions missing = run({"--size", "--seed", "9"}, "", 1u);
+        check("missing size preserves the next option",
+              !missing.sizeGiven && missing.seed == 9u && missing.notice == "missing value after --size");
     }
 
     printf("\n=== --help and unknown ===\n");
     {
         check("--help sets flag", run({"--help"}, "", 1u).showHelp == true);
         check("-h sets flag", run({"-h"}, "", 1u).showHelp == true);
+        LaunchOptions helpAfterSize = run({"--size", "--help"}, "", 1u);
+        check("missing size preserves --help",
+              helpAfterSize.showHelp && helpAfterSize.notice == "missing value after --size");
+        check("missing seed preserves -h", run({"--seed", "-h"}, "", 1u).showHelp);
         LaunchOptions unknown = run({"--nope"}, "", 1u);
         check("unknown option is reported", !unknown.notice.empty());
         check("unknown option does not stop the rest",
