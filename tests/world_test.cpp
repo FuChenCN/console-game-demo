@@ -486,6 +486,76 @@ int main(){
               partial.hasResource(px, py) == true && partial.oreLeftAt(px, py) == 70);
     }
 
+    printf("\n=== placeFurnace: a 3x3 clear footprint, center anchored ===\n");
+    {
+        World w;
+        w.init(32, 16, 0, 5u);
+        check("furnace grid matches the world", w.furnaceCells.size() == 32u * 16u);
+
+        const int id = w.placeFurnace(16, 8);
+        check("furnace placed on clear ground", id == 1 && w.furnaces.size() == 1);
+        check("the center cell resolves to the furnace", w.furnaceAt(16, 8) != nullptr);
+        check("every cell of the footprint resolves", w.furnaceAt(15, 7) != nullptr &&
+                                                       w.furnaceAt(17, 9) != nullptr);
+        check("the cell just outside the footprint does not", w.furnaceAt(14, 8) == nullptr);
+
+        bool footprint = true;
+        for(int dy = -1; dy <= 1; dy++)
+            for(int dx = -1; dx <= 1; dx++)
+                if(w.furnaceCells[static_cast<size_t>(8 + dy) * w.width + 16 + dx] != id)
+                    footprint = false;
+        check("all nine cells point at the furnace", footprint);
+        check("default recipe whitelist allows Bronze",
+              w.furnaceAt(16, 8)->recipeMask == ALLOY_RECIPE_ALL);
+        check("output buffer starts empty", w.furnaceAt(16, 8)->outputBronze == 0);
+
+        check("a second furnace overlapping it is refused", w.placeFurnace(17, 8) == 0);
+        check("a furnace hanging off the edge is refused", w.placeFurnace(0, 8) == 0);
+
+        World ore;
+        ore.init(32, 16, 100, 7u);
+        check("ore under the footprint blocks placement", ore.placeFurnace(16, 8) == 0);
+
+        w.relayout();
+        check("relayout clears furnaces", w.furnaces.empty());
+        bool clean = true;
+        for(size_t i = 0; i < w.furnaceCells.size(); i++)
+            if(w.furnaceCells[i] != 0)
+                clean = false;
+        check("relayout wipes every furnace cell", clean);
+    }
+
+    printf("\n=== placeDroneBase: 3x3 base with eight drones ===\n");
+    {
+        World w;
+        w.init(32, 16, 0, 5u);
+        const int id = w.placeDroneBase(16, 8);
+        check("drone base placed on clear ground", id == 1 && w.droneBases.size() == 1);
+        check("base stores eight drones", w.droneBases[0].drones.size() == DRONE_BASE_CAPACITY);
+        check("the base center resolves", w.droneBaseAt(16, 8) != nullptr);
+        bool footprint = true;
+        for(int dy = -1; dy <= 1; dy++)
+            for(int dx = -1; dx <= 1; dx++)
+                if(w.droneBaseCells[static_cast<size_t>(8 + dy) * w.width + 16 + dx] != id)
+                    footprint = false;
+        check("all nine cells point at the base", footprint);
+        check("overlapping base is refused", w.placeDroneBase(17, 8) == 0);
+        check("base hanging off the edge is refused", w.placeDroneBase(0, 8) == 0);
+        check("a furnace cannot overlap the base", w.placeFurnace(16, 8) == 0);
+
+        World ore;
+        ore.init(32, 16, 100, 7u);
+        check("ore blocks the base footprint", ore.placeDroneBase(16, 8) == 0);
+
+        w.relayout();
+        check("relayout clears drone bases", w.droneBases.empty());
+        bool clean = true;
+        for(size_t i = 0; i < w.droneBaseCells.size(); i++)
+            if(w.droneBaseCells[i] != 0)
+                clean = false;
+        check("relayout wipes every base cell", clean);
+    }
+
     printf("\n=== advanceRigs: one unit per step, nearest cell, timing gate ===\n");
     {
         World w;

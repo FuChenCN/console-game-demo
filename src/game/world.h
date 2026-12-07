@@ -83,6 +83,68 @@ struct Rig{
     uint32_t targetVersion;
 };
 
+//合金炉:占 3x3 格的占位设备。当前版本不产出物品,recipeMask 由独立的机器终端修改。
+inline constexpr int FURNACE_SIZE = 3;
+
+//合金炉配方表(先登记第一条;执行逻辑等输入/输出手段接进来再做)。
+//recipeMask 的位下标就是这里的配方下标。
+inline constexpr int ALLOY_RECIPE_COUNT = 1;
+inline constexpr uint8_t ALLOY_RECIPE_ALL =
+    static_cast<uint8_t>((1u << ALLOY_RECIPE_COUNT) - 1u);
+inline constexpr int ALLOY_OUTPUT_CAP = 10;   //炉内输出缓冲上限,取货手段以后再接
+inline constexpr int ALLOY_INPUT_CAP = 30;    //Cu/Sn 各自最多存多少,等合成逻辑接进来
+
+struct AlloyRecipeInfo{
+    const char* name;
+    int copper;
+    int tin;
+};
+
+inline constexpr AlloyRecipeInfo ALLOY_RECIPES[ALLOY_RECIPE_COUNT] = {
+    {"Bronze", 3, 1},   //青铜:3 Cu + 1 Sn
+};
+
+struct Furnace{
+    int id;
+    int x, y;            //中心格
+    uint8_t recipeMask;  //按 ALLOY_RECIPES 下标;只允许这些配方进入黑箱
+    int outputBronze;    //炉内输出缓冲;当前不产出,为后续取货手段预留
+    int inputCopper;     //无人机送进来的 Cu
+    int inputTin;        //无人机送进来的 Sn
+    bool requestInput;   //机器发出的"发送物品请求"开关
+};
+
+//无人机基地。第一版基地自带 8 架无人机,后续再拆成单独制造。
+inline constexpr int DRONE_BASE_SIZE = 3;
+inline constexpr int DRONE_BASE_CAPACITY = 8;
+inline constexpr int DRONE_RANGE = 32;   //以基地为中心的正方形半边长(格)
+inline constexpr float DRONE_SPIN_ROUND_MS = 300.0f; //一次 x -> + -> x 的来回
+inline constexpr float DRONE_PHASE_MS = DRONE_SPIN_ROUND_MS / 2.0f; //一个 x 或 + 字形
+
+enum class DroneState : uint8_t{
+    idle,      //停在基地
+    toPickup,  //飞向玩家装货
+    toDrop,    //把 3Cu+1Sn 送进炉子
+    toBase,    //卸货/放弃后飞回基地
+};
+
+struct Drone{
+    int id;
+    float x, y;                 //整数格坐标,浮点只为渲染取整
+    DroneState state = DroneState::idle;
+    uint8_t glyph = 0;          //0 = 'x',1 = '+';每换一次字形走一格
+    float phaseClock = 0;       //字形/步进共用计时
+    int cargoCopper = 0;
+    int cargoTin = 0;
+    int targetFurnace = 0;   //toDrop 的目标炉子 id
+};
+
+struct DroneBase{
+    int id;
+    int x, y;                  //中心格
+    std::vector<Drone> drones; //最多 DRONE_BASE_CAPACITY 架
+};
+
 //被模拟的世界:矿脉网格、剩余量、密度、矿机。
 //它不知道背包、制作、界面和键盘,那些属于 Game;这一层只描述"世界怎么变"。
 //
@@ -104,6 +166,10 @@ struct World{
     int resourceRate = 6;                        //资源密度百分比,调试模式可实时改
     std::vector<OrePool> pools;
     std::vector<Rig> rigs;
+    std::vector<Furnace> furnaces;
+    std::vector<uint16_t> furnaceCells;   //同尺寸;0 = 此格无合金炉,否则 furnace id
+    std::vector<DroneBase> droneBases;
+    std::vector<uint16_t> droneBaseCells; //同尺寸;0 = 此格无基地,否则 base id
 
     //种子用于重建初始矿脉;存档还需记录采集、重生等变化及当前随机引擎状态。
     uint32_t seed = 0;
@@ -146,6 +212,18 @@ struct World{
     //在脚下有矿的格子上放一台矿机:只占位,不动这格的数据,落地后从脚下开始挖。
     //没有矿、越界、或这格已经有矿机时返回 false。
     bool placeRig(int x, int y, unsigned long long now, int stepMs);
+
+    //以 (cx,cy) 为中心放一台 3x3 合金炉:九格必须是无矿空地,且没有矿机/炉子/基地。
+    //成功返回 id,失败返回 0。
+    int placeFurnace(int cx, int cy);
+    Furnace* furnaceAt(int x, int y);
+    const Furnace* furnaceAt(int x, int y) const;
+
+    //以 (cx,cy) 为中心放一个 3x3 无人机基地:九格必须是无矿空地,且没有矿机/炉子/基地。
+    //基地自带 DRONE_BASE_CAPACITY 架无人机。成功返回 id,失败返回 0。
+    int placeDroneBase(int cx, int cy);
+    DroneBase* droneBaseAt(int x, int y);
+    const DroneBase* droneBaseAt(int x, int y) const;
 
     //到点的矿机各取走 1 个数据;返回这次按矿种分开的产出。
     OreYield advanceRigs(unsigned long long now, int stepMs);

@@ -49,6 +49,10 @@ void World::relayout(){
     pools.clear();
     //旧矿池的 id 会全部重排,矿机不能跨图保留,重铺时一律拆掉。
     rigs.clear();
+    furnaces.clear();
+    furnaceCells.assign(static_cast<size_t>(width) * static_cast<size_t>(height), 0);
+    droneBases.clear();
+    droneBaseCells.assign(static_cast<size_t>(width) * static_cast<size_t>(height), 0);
 
     const long long area = static_cast<long long>(width) * static_cast<long long>(height);
     const long long target = area * std::clamp(resourceRate, 0, 100) / 100;
@@ -271,7 +275,7 @@ int World::updatePools(unsigned long long now){
         if(pool.remaining >= pool.capacity)
             continue;
         for(const uint32_t idx : pool.cells){
-            if(oreLeft[idx] == 0){
+            if(oreLeft[idx] == 0 && furnaceCells[idx] == 0 && droneBaseCells[idx] == 0){
                 cells[idx] = pool.id;
                 oreLeft[idx] = ORE_PER_CELL;
                 pool.remaining += ORE_PER_CELL;
@@ -300,6 +304,103 @@ bool World::placeRig(int x, int y, unsigned long long now, int stepMs){
     rigs.push_back(Rig{x, y, id, now + static_cast<unsigned long long>(stepMs),
                        static_cast<uint32_t>(idx), pools[id - 1].regrowthVersion});
     return true;
+}
+
+int World::placeFurnace(int cx, int cy){
+    const int half = FURNACE_SIZE / 2;
+    if(cx - half < 0 || cy - half < 0 ||
+       cx + half >= width || cy + half >= height)
+        return 0;
+    if(furnaces.size() >= 65534)
+        return 0;
+
+    //占位必须是无矿空地,也不能压住矿机或另一台炉子。
+    for(int dy = -half; dy <= half; dy++){
+        for(int dx = -half; dx <= half; dx++){
+            const int px = cx + dx;
+            const int py = cy + dy;
+            const size_t idx = cellIndex(px, py, width);
+            if(cells[idx] != 0 || furnaceCells[idx] != 0 || droneBaseCells[idx] != 0)
+                return 0;
+            for(const Rig& rig : rigs){
+                if(rig.x == px && rig.y == py)
+                    return 0;
+            }
+        }
+    }
+
+    const int id = static_cast<int>(furnaces.size()) + 1;
+    for(int dy = -half; dy <= half; dy++)
+        for(int dx = -half; dx <= half; dx++)
+            furnaceCells[cellIndex(cx + dx, cy + dy, width)] = static_cast<uint16_t>(id);
+    furnaces.push_back(Furnace{id, cx, cy, ALLOY_RECIPE_ALL, 0, 0, 0, false});
+    return id;
+}
+
+Furnace* World::furnaceAt(int x, int y){
+    if(!inBounds(x, y))
+        return nullptr;
+    const uint16_t id = furnaceCells[cellIndex(x, y, width)];
+    if(id == 0 || id > furnaces.size())
+        return nullptr;
+    Furnace& furnace = furnaces[id - 1];
+    return furnace.id == id ? &furnace : nullptr;
+}
+
+const Furnace* World::furnaceAt(int x, int y) const{
+    return const_cast<World*>(this)->furnaceAt(x, y);
+}
+
+int World::placeDroneBase(int cx, int cy){
+    const int half = DRONE_BASE_SIZE / 2;
+    if(cx - half < 0 || cy - half < 0 ||
+       cx + half >= width || cy + half >= height)
+        return 0;
+    if(droneBases.size() >= 65534)
+        return 0;
+
+    for(int dy = -half; dy <= half; dy++){
+        for(int dx = -half; dx <= half; dx++){
+            const int px = cx + dx;
+            const int py = cy + dy;
+            const size_t idx = cellIndex(px, py, width);
+            if(cells[idx] != 0 || furnaceCells[idx] != 0 || droneBaseCells[idx] != 0)
+                return 0;
+            for(const Rig& rig : rigs){
+                if(rig.x == px && rig.y == py)
+                    return 0;
+            }
+        }
+    }
+
+    const int id = static_cast<int>(droneBases.size()) + 1;
+    for(int dy = -half; dy <= half; dy++)
+        for(int dx = -half; dx <= half; dx++)
+            droneBaseCells[cellIndex(cx + dx, cy + dy, width)] = static_cast<uint16_t>(id);
+
+    DroneBase base;
+    base.id = id;
+    base.x = cx;
+    base.y = cy;
+    base.drones.reserve(DRONE_BASE_CAPACITY);
+    for(int i = 0; i < DRONE_BASE_CAPACITY; i++)
+        base.drones.push_back(Drone{i + 1, static_cast<float>(cx), static_cast<float>(cy)});
+    droneBases.push_back(base);
+    return id;
+}
+
+DroneBase* World::droneBaseAt(int x, int y){
+    if(!inBounds(x, y))
+        return nullptr;
+    const uint16_t id = droneBaseCells[cellIndex(x, y, width)];
+    if(id == 0 || id > droneBases.size())
+        return nullptr;
+    DroneBase& base = droneBases[id - 1];
+    return base.id == id ? &base : nullptr;
+}
+
+const DroneBase* World::droneBaseAt(int x, int y) const{
+    return const_cast<World*>(this)->droneBaseAt(x, y);
 }
 
 OreYield World::advanceRigs(unsigned long long now, int stepMs){
