@@ -394,6 +394,20 @@ int main(int argc, char* argv[]){
                     scene = 0;   //scene 一变,下面的 changed 就会触发重绘
                 continue;
             }
+            if(scene == 0 || menuTab == radarTab){
+                if(code >= '1' && code < '1' + ORE_KIND_COUNT){
+                    scanOre(code - '1');
+                    scene = 0;
+                    uiActed = true;
+                    continue;
+                }
+                if(code == '0'){
+                    scan.reset();
+                    scene = 0;
+                    uiActed = true;
+                    continue;
+                }
+            }
             if(scene == 0){
                 if(code == VK_TAB){
                     scene = 1;
@@ -404,14 +418,6 @@ int main(int argc, char* argv[]){
                 if(code == 'S' || code == VK_DOWN) y = min(world.height - 1, y + repeat);
                 if(code == 'A' || code == VK_LEFT) x = max(0, x - repeat);
                 if(code == 'D' || code == VK_RIGHT) x = min(world.width - 1, x + repeat);
-                if(code >= '1' && code < '1' + ORE_KIND_COUNT){
-                    scanOre(code - '1');
-                    uiActed = true;
-                }
-                if(code == '0' && scan){
-                    scan.reset();
-                    uiActed = true;
-                }
                 if(code == 'E' || code == VK_SPACE){
                     bool openedTerminal = false;
                     if(code == 'E'){
@@ -893,7 +899,7 @@ int main(int argc, char* argv[]){
 
                 if(!menuNotice.empty())
                     writeText(listColumn, 9, menuNotice, listWidth, PLAYER_ATTR);
-                writeText(0, 10, "Left/Right Tab  W/S Select", width);
+                writeText(0, 10, "Left/Right Page  W/S Select", width);
                 writeText(0, 11, "Enter Confirm   Esc Back", width);
             }
         }
