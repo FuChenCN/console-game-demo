@@ -61,7 +61,7 @@ void closeSession(){
     g.mappingName.clear();
 }
 
-void drawTerminal(const FurnaceShared& shared){
+void drawTerminal(const FurnaceShared& shared, bool requestSelected){
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     if(out == nullptr || out == INVALID_HANDLE_VALUE)
         return;
@@ -115,20 +115,21 @@ void drawTerminal(const FurnaceShared& shared){
     line("----------------------------------------------------------------------------");
     line("  RECIPE WHITELIST  (only ticked recipes may run)");
     line("");
-    std::snprintf(buf, sizeof(buf), "    [1] Bronze   3Cu + 1Sn   %s", mark(0));
-    line(buf);
+    std::snprintf(buf, sizeof(buf), "  %c Bronze   3Cu + 1Sn   %s",
+                  requestSelected ? ' ' : '>', mark(0));
+    line(buf, requestSelected ? 0 : bright);
     line("");
-    std::snprintf(buf, sizeof(buf), "    [2] Request input (drones deliver Cu/Sn)   %s",
-                  requestInput ? "[x]" : "[ ]");
-    line(buf);
+    std::snprintf(buf, sizeof(buf), "  %c Request input (drones deliver Cu/Sn)   %s",
+                  requestSelected ? '>' : ' ', requestInput ? "[x]" : "[ ]");
+    line(buf, requestSelected ? bright : 0);
     line("");
     line("----------------------------------------------------------------------------");
-    line("  1 recipe toggle   2 request toggle   A all   N none   E / Esc close");
+    line("  Up/Down or W/S select   Enter toggle   Esc close");
     line("");
     line("  Bronze is registered, but this build does not consume ore");
     line("  or produce items yet. Requesting input only fills the buffer.");
     line("");
-    line("  Close the window or press E / Esc to return to the game.");
+    line("  Close the window or press Esc to return to the game.");
 
     //把光标藏到屏幕外,避免它压在最后一行上。
     SetConsoleCursorPosition(out, COORD{0, 22});
@@ -161,7 +162,7 @@ int furnaceTerminalRun(const char* mappingName){
     LONG lastOutput = -1;
     LONG lastCopper = -1;
     LONG lastTin = -1;
-    drawTerminal(*shared);
+    bool requestSelected = false;
 
     while(true){
         if(shared->closeRequested != 0)
@@ -172,20 +173,31 @@ int furnaceTerminalRun(const char* mappingName){
         if(now - heartbeat > 3000)
             break;   //游戏进程没在更新:关掉窗口
 
+        const bool previousSelection = requestSelected;
         if(_kbhit()){
             const int ch = _getch();
-            if(ch == 27 || ch == 'e' || ch == 'E'){
+            if(ch == 27){
                 shared->closeRequested = 1;
                 break;
             }
-            if(ch == '1')
-                shared->recipeMask ^= 0x01;
-            if(ch == '2')
-                shared->requestInput = shared->requestInput ? 0 : 1;
-            if(ch == 'a' || ch == 'A')
-                shared->recipeMask = RECIPE_ALL;
-            if(ch == 'n' || ch == 'N')
-                shared->recipeMask = 0;
+            if(ch == 0 || ch == 224){
+                // _getch 用两个字节报告方向键，第二个字节是扫描码。
+                const int scanCode = _getch();
+                if(scanCode == 72)
+                    requestSelected = false;
+                if(scanCode == 80)
+                    requestSelected = true;
+            }
+            if(ch == 'w' || ch == 'W')
+                requestSelected = false;
+            if(ch == 's' || ch == 'S')
+                requestSelected = true;
+            if(ch == '\r'){
+                if(requestSelected)
+                    shared->requestInput = shared->requestInput ? 0 : 1;
+                else
+                    shared->recipeMask ^= RECIPE_ALL;
+            }
         }
 
         const LONG mask = shared->recipeMask;
@@ -193,14 +205,15 @@ int furnaceTerminalRun(const char* mappingName){
         const LONG output = shared->outputBronze;
         const LONG copper = shared->inputCopper;
         const LONG tin = shared->inputTin;
-        if(mask != lastMask || request != lastRequest || output != lastOutput ||
+        if(requestSelected != previousSelection ||
+           mask != lastMask || request != lastRequest || output != lastOutput ||
            copper != lastCopper || tin != lastTin){
             lastMask = mask;
             lastRequest = request;
             lastOutput = output;
             lastCopper = copper;
             lastTin = tin;
-            drawTerminal(*shared);
+            drawTerminal(*shared, requestSelected);
         }
         Sleep(50);
     }

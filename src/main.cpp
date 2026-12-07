@@ -32,7 +32,10 @@ struct Recipe{
     int cap;
     int* owned;
     size_t (*placed)(const World&) = nullptr;
+    const char* (*place)(World&, int, int, unsigned long long, int) = nullptr;
 };
+
+enum MenuTab{ craftTab, placeTab, radarTab, menuTabCount };
 
 struct OreScan{
     OreKind kind;
@@ -182,7 +185,7 @@ int main(int argc, char* argv[]){
     //玩家出生在世界中心。原先写死的 10,10 是按 128x32 那张图定的,放到 512x512 就成了贴左上角。
     int x = world.width / 2;
     int y = world.height / 2;
-    //场景:0 采集,1 背包+制作,2 标题。开局停在标题,按 Enter 才进采集页。
+    //场景:0 采集,1 功能菜单,2 标题。开局停在标题,按 Enter 才进采集页。
     int scene = 2;
     int titlePhase = 0;                                        //当前颜色相位
     unsigned long long titleDeadline = GetTickCount64();       //下次推相位的时刻
@@ -230,18 +233,42 @@ int main(int argc, char* argv[]){
     //制作表驱动右栏:加一个配方只需多填一行,成本、上限、数量都跟着走。
     vector<Recipe> recipes = {
         {"Mining Rig", 60, 30, 10, 0, &rigsOwned,
-         [](const World& map){ return map.rigs.size(); }},
+         [](const World& map){ return map.rigs.size(); },
+         [](World& map, int x, int y, unsigned long long now, int stepMs) -> const char* {
+             if(!map.hasResource(x, y))
+                 return "Stand on ore to place a rig";
+             return map.placeRig(x, y, now, stepMs) ? nullptr : "There is already a rig here";
+         }},
         {"Alloy Furnace", 120, 60, 20, 0, &furnacesOwned,
-         [](const World& map){ return map.furnaces.size(); }},
+         [](const World& map){ return map.furnaces.size(); },
+         [](World& map, int x, int y, unsigned long long, int) -> const char* {
+             return map.placeFurnace(x, y) ? nullptr : "Need a clear 3x3 area";
+         }},
         {"Drone Base", 200, 100, 50, 0, &droneBasesOwned,
-         [](const World& map){ return map.droneBases.size(); }},
+         [](const World& map){ return map.droneBases.size(); },
+         [](World& map, int x, int y, unsigned long long, int) -> const char* {
+             return map.placeDroneBase(x, y) ? nullptr : "Need a clear 3x3 area";
+         }},
         {"Rig Speedup", 200, 100, 100, SPEED_MAX, &speedLevel},
     };
-    int recipeSelection = 0;                        //制作面板光标
-    string craftNotice;
+    vector<const Recipe*> equipment;
+    for(const Recipe& recipe : recipes){
+        if(recipe.place)
+            equipment.push_back(&recipe);
+    }
+    const array<int, menuTabCount> menuItemCounts = {
+        static_cast<int>(recipes.size()), static_cast<int>(equipment.size()), ORE_KIND_COUNT + 1
+    };
+    int menuTab = craftTab;
+    array<int, menuTabCount> menuSelection{};
+    string menuNotice;
     string playNotice;                              //采集场景的放置反馈(2.5 秒后自动消失)
     unsigned long long playNoticeUntil = 0;
     optional<OreScan> scan;
+    auto scanOre = [&](int index){
+        const auto kind = static_cast<OreKind>(index);
+        scan = OreScan{kind, world.scanOre(x, y, kind)};
+    };
     //调试模式的开门短语。存大写,因为字母键的 wVirtualKeyCode 本身就是大写码,与 Shift 无关。
     const string DEBUG_PHRASE = "OWOISHERE";
     string debugBuffer;             //最近按下的几个字母,只留够匹配短语的长度
@@ -316,13 +343,9 @@ int main(int argc, char* argv[]){
         for(const auto& key : keys){
             int code = key.wVirtualKeyCode;
             int repeat = max<int>(1, key.wRepeatCount);
-            //标题页不响应左右切换,否则一进标题就被方向键带去背包场景。
-            if(scene != 2){
-                if(code == VK_RIGHT && scene == 0){
-                    scene = 1;
-                    craftNotice.clear();
-                }
-                if(code == VK_LEFT) scene = 0;
+            if(scene == 1 && code == VK_ESCAPE){
+                scene = 0;
+                continue;
             }
             if(!canPlay)
                 continue;
@@ -372,14 +395,17 @@ int main(int argc, char* argv[]){
                 continue;
             }
             if(scene == 0){
-                //采集场景:WASD 移动,E 或空格采掉脚下的资源,Enter 放一台矿机。
-                if(code == 'W') y = max(0, y - repeat);
-                if(code == 'S') y = min(world.height - 1, y + repeat);
-                if(code == 'A') x = max(0, x - repeat);
-                if(code == 'D') x = min(world.width - 1, x + repeat);
+                if(code == VK_TAB){
+                    scene = 1;
+                    menuNotice.clear();
+                    continue;
+                }
+                if(code == 'W' || code == VK_UP) y = max(0, y - repeat);
+                if(code == 'S' || code == VK_DOWN) y = min(world.height - 1, y + repeat);
+                if(code == 'A' || code == VK_LEFT) x = max(0, x - repeat);
+                if(code == 'D' || code == VK_RIGHT) x = min(world.width - 1, x + repeat);
                 if(code >= '1' && code < '1' + ORE_KIND_COUNT){
-                    const auto kind = static_cast<OreKind>(code - '1');
-                    scan = OreScan{kind, world.scanOre(x, y, kind)};
+                    scanOre(code - '1');
                     uiActed = true;
                 }
                 if(code == '0' && scan){
@@ -422,98 +448,74 @@ int main(int argc, char* argv[]){
                         }
                     }
                 }
-                if(code == VK_RETURN){
-                    const unsigned long long now = GetTickCount64();
-                    const int owned = rigsOwned;
-                    const int placed = static_cast<int>(world.rigs.size());
-                    const int stepMs = RIG_SPEED_MS[speedLevel];
-                    if(placed >= owned){
-                        playNotice = "No rig: craft one in the bag";
-                    }
-                    else if(!world.hasResource(x, y)){
-                        playNotice = "Stand on ore to place a rig";
-                    }
-                    else if(world.placeRig(x, y, now, stepMs)){
-                        //放置不结算资源:矿机占住这一格,落地后自己从脚下开始挖。
-                        playNotice = "Rig placed, spare:" + to_string(owned - placed - 1);
-                    }
-                    else{
-                        playNotice = "There is already a rig here";
-                    }
-                    playNoticeUntil = now + 2500;
-                    uiActed = true;
-                }
-                if(code == 'G'){
-                    const unsigned long long now = GetTickCount64();
-                    const int owned = furnacesOwned;
-                    const int placed = static_cast<int>(world.furnaces.size());
-                    if(placed >= owned){
-                        playNotice = "Craft a furnace in the bag";
-                    }
-                    else{
-                        const int id = world.placeFurnace(x, y);
-                        if(id != 0)
-                            playNotice = "AF placed, spare:" + to_string(owned - placed - 1);
-                        else
-                            playNotice = "Need a clear 3x3 area";
-                    }
-                    playNoticeUntil = now + 2500;
-                    uiActed = true;
-                }
-                if(code == 'B'){
-                    const unsigned long long now = GetTickCount64();
-                    const int owned = droneBasesOwned;
-                    const int placed = static_cast<int>(world.droneBases.size());
-                    if(placed >= owned){
-                        playNotice = "Craft a base in the bag";
-                    }
-                    else{
-                        const int id = world.placeDroneBase(x, y);
-                        if(id != 0)
-                            playNotice = "DB placed, spare:" + to_string(owned - placed - 1);
-                        else
-                            playNotice = "Need a clear 3x3 area";
-                    }
-                    playNoticeUntil = now + 2500;
-                    uiActed = true;
-                }
                 continue;
             }
-            //背包场景:右栏是制作面板。W/S(或上下)选配方,Enter 制作。
-            const int recipeCount = static_cast<int>(recipes.size());
-            if(code == 'W' || code == VK_UP){
-                recipeSelection = (recipeSelection + recipeCount - 1) % recipeCount;
-                craftNotice.clear();
+
+            const int tabStep = (code == VK_RIGHT || code == 'D') - (code == VK_LEFT || code == 'A');
+            if(tabStep != 0){
+                menuTab = (menuTab + tabStep + menuTabCount) % menuTabCount;
+                menuNotice.clear();
                 uiActed = true;
+                continue;
             }
-            if(code == 'S' || code == VK_DOWN){
-                recipeSelection = (recipeSelection + 1) % recipeCount;
-                craftNotice.clear();
+            int& selection = menuSelection[menuTab];
+            const int rowStep = (code == VK_DOWN || code == 'S') - (code == VK_UP || code == 'W');
+            if(rowStep != 0){
+                const int count = menuItemCounts[menuTab];
+                selection = (selection + rowStep + count) % count;
+                menuNotice.clear();
                 uiActed = true;
+                continue;
             }
-            if(code == VK_RETURN){
-                Recipe& recipe = recipes[recipeSelection];
-                if(recipe.cap > 0 && *recipe.owned >= recipe.cap){
-                    craftNotice = string(recipe.name) + " is maxed out";
+            if(code != VK_RETURN)
+                continue;
+
+            uiActed = true;
+            if(menuTab == radarTab){
+                if(selection == ORE_KIND_COUNT)
+                    scan.reset();
+                else
+                    scanOre(selection);
+                scene = 0;
+                continue;
+            }
+            if(menuTab == placeTab){
+                const Recipe& recipe = *equipment[selection];
+                if(*recipe.owned <= static_cast<int>(recipe.placed(world))){
+                    menuNotice = "Craft one first";
+                    continue;
                 }
-                else if(invIron < recipe.costIron || invCopper < recipe.costCopper ||
-                        invTin < recipe.costTin){
-                    craftNotice = "Not enough ore";
+                const unsigned long long now = GetTickCount64();
+                if(const char* error = recipe.place(world, x, y, now, RIG_SPEED_MS[speedLevel])){
+                    menuNotice = error;
+                    continue;
                 }
-                else{
-                    invIron -= recipe.costIron;
-                    invCopper -= recipe.costCopper;
-                    invTin -= recipe.costTin;
-                    (*recipe.owned)++;
-                    //递档升级:每做一档把三样成本都翻倍,直到买满。
-                    if(recipe.owned == &speedLevel && *recipe.owned < SPEED_MAX){
-                        recipe.costIron *= 2;
-                        recipe.costCopper *= 2;
-                        recipe.costTin *= 2;
-                    }
-                    craftNotice = string("Crafted ") + recipe.name;
+                playNotice = string("Placed ") + recipe.name;
+                playNoticeUntil = now + 2500;
+                scene = 0;
+                continue;
+            }
+
+            Recipe& recipe = recipes[selection];
+            if(recipe.cap > 0 && *recipe.owned >= recipe.cap){
+                menuNotice = string(recipe.name) + " is maxed out";
+            }
+            else if(invIron < recipe.costIron || invCopper < recipe.costCopper ||
+                    invTin < recipe.costTin){
+                menuNotice = "Not enough ore";
+            }
+            else{
+                invIron -= recipe.costIron;
+                invCopper -= recipe.costCopper;
+                invTin -= recipe.costTin;
+                (*recipe.owned)++;
+                //递档升级:每做一档把三样成本都翻倍,直到买满。
+                if(recipe.owned == &speedLevel && *recipe.owned < SPEED_MAX){
+                    recipe.costIron *= 2;
+                    recipe.costCopper *= 2;
+                    recipe.costTin *= 2;
                 }
-                uiActed = true;
+                menuNotice = string("Crafted ") + recipe.name;
             }
         }
         //独立终端窗口可能改了配方白名单:每帧同步回炉子,同时更新心跳/输出缓冲。
@@ -627,7 +629,7 @@ int main(int argc, char* argv[]){
             }
             else if(scene == 0){
                 bool sidebar = width >= 80;
-                const int bottomHudRows = 6;
+                const int bottomHudRows = 5;
                 //注意两套尺寸:width / height 是终端窗口大小,world.width / world.height 是地图大小。
                 //每个地图格占 2 个屏幕列(Fe/Cu/Sn 两个字),所以横向能看到的格子数只有列数的一半。
                 int available = width - (sidebar ? 31 : 0);
@@ -736,7 +738,7 @@ int main(int argc, char* argv[]){
                     }
                 }
 
-                string scanText = "1-5 Scan Fe/Cu/Sn/ST/C  0 Off";
+                string scanText;
                 if(scan){
                     scanText = "Scan " + ORE_LABELS[static_cast<int>(scan->kind)] + ":";
                     if(!scan->target){
@@ -794,12 +796,12 @@ int main(int argc, char* argv[]){
                 else{
                     hudLine(0, position);
                 }
-                hudLine(1, scanText);
-                hudLine(2, world.furnaceAt(x, y) ? "WASD  E Open AF  >Bag  Q Quit"
-                                                 : "WASD  E Collect  >Bag  Q Quit");
-                hudLine(3, "Enter Rig  G Furnace  B Base");
+                hudLine(1, world.furnaceAt(x, y) ? "WASD E Open AF Tab Menu Q"
+                                                 : "WASD E Collect Tab Menu Q");
+                if(!scanText.empty())
+                    hudLine(2, scanText);
                 if(!playNotice.empty())
-                    hudLine(4, playNotice, PLAYER_ATTR);
+                    hudLine(3, playNotice, PLAYER_ATTR);
 
                 if(debugOn && sidebar){
                     hudLine(6, "Debug  " + position, PLAYER_ATTR);
@@ -825,51 +827,74 @@ int main(int argc, char* argv[]){
                 }
             }
             else{
-                //宽窗口并排，窄窗口在库存下方显示制作区。
-                const bool split = width >= 64;
-                const int bagWidth = split ? 28 : width;
-                const int craftColumn = split ? 30 : 0;
-                const int craftWidth = width - craftColumn;
-                const int craftTop = split ? 0 : 4;
-
-                writeText(0, 0, "Bag", bagWidth, PLAYER_ATTR);
-                writeText(0, 1, "Fe " + to_string(invIron) + "  Cu " + to_string(invCopper), bagWidth);
-                writeText(0, 2, "Sn " + to_string(invTin) + "  ST " + to_string(invStone), bagWidth);
-                writeText(0, 3, "C  " + to_string(invCoal), bagWidth);
-
-                auto craftLine = [&](int row, const string& text, int attr = -1){
-                    writeText(craftColumn, craftTop + row, text, craftWidth, attr);
-                };
-                craftLine(0, "Craft", PLAYER_ATTR);
-                for(int index = 0; index < static_cast<int>(recipes.size()); index++){
-                    const Recipe& recipe = recipes[index];
-                    const bool selected = index == recipeSelection;
-                    string line = selected ? "> " : "  ";
-                    line += recipe.name;
-                    if(recipe.owned == &speedLevel){
-                        char speedText[16];
-                        snprintf(speedText, sizeof(speedText), "%.2fs", RIG_SPEED_MS[speedLevel] / 1000.0);
-                        line += " Lv" + to_string(speedLevel) + " " + speedText;
-                    }
-                    else{
-                        line += "  " + to_string(*recipe.owned - static_cast<int>(recipe.placed(world))) + " ready";
-                    }
-                    craftLine(1 + index, line, selected ? PLAYER_ATTR : -1);
+                const array<const char*, menuTabCount> tabNames = {"Craft", "Place", "Radar"};
+                int tabColumn = 0;
+                for(int tab = 0; tab < menuTabCount; tab++){
+                    const bool active = tab == menuTab;
+                    const string label = active ? "[" + string(tabNames[tab]) + "]"
+                                                : " " + string(tabNames[tab]) + " ";
+                    writeText(tabColumn, 0, label, static_cast<int>(label.size()),
+                              active ? PLAYER_ATTR : -1);
+                    tabColumn += static_cast<int>(label.size()) + 1;
                 }
 
-                const Recipe& recipe = recipes[recipeSelection];
-                const int detailsRow = 1 + static_cast<int>(recipes.size());
-                if(recipe.cap > 0 && *recipe.owned >= recipe.cap){
-                    craftLine(detailsRow, "Max level");
+                const bool split = menuTab == craftTab && width >= 64;
+                const int listColumn = split ? 30 : 0;
+                const int listWidth = width - listColumn;
+                const int selection = menuSelection[menuTab];
+                int row = 2;
+                if(menuTab == craftTab){
+                    const int bagWidth = split ? 28 : width;
+                    const int bagTop = split ? 2 : 1;
+                    writeText(0, bagTop, "Fe " + to_string(invIron) + "  Cu " + to_string(invCopper), bagWidth);
+                    writeText(0, bagTop + 1, "Sn " + to_string(invTin) + "  ST " + to_string(invStone), bagWidth);
+                    writeText(0, bagTop + 2, "C  " + to_string(invCoal), bagWidth);
+                    row = split ? 2 : 4;
+                }
+
+                auto listItem = [&](int index, const string& label){
+                    const bool selected = index == selection;
+                    writeText(listColumn, row++, (selected ? "> " : "  ") + label, listWidth,
+                              selected ? PLAYER_ATTR : -1);
+                };
+                if(menuTab == craftTab || menuTab == placeTab){
+                    for(int index = 0; index < menuItemCounts[menuTab]; index++){
+                        const Recipe& recipe = menuTab == craftTab ? recipes[index] : *equipment[index];
+                        string label = recipe.name;
+                        if(recipe.placed){
+                            const int ready = *recipe.owned - static_cast<int>(recipe.placed(world));
+                            label += "  " + to_string(ready) + " ready";
+                        }
+                        else{
+                            char speedText[16];
+                            snprintf(speedText, sizeof(speedText), "%.2fs", RIG_SPEED_MS[speedLevel] / 1000.0);
+                            label += " Lv" + to_string(speedLevel) + " " + speedText;
+                        }
+                        listItem(index, label);
+                        if(menuTab == craftTab && index == selection){
+                            if(recipe.cap > 0 && *recipe.owned >= recipe.cap){
+                                writeText(listColumn, row++, "  Max level", listWidth);
+                            }
+                            else{
+                                const string cost = "  Cost " + to_string(recipe.costIron) + " Fe  " +
+                                                    to_string(recipe.costCopper) + " Cu  " +
+                                                    to_string(recipe.costTin) + " Sn";
+                                writeText(listColumn, row++, cost, listWidth);
+                            }
+                        }
+                    }
                 }
                 else{
-                    craftLine(detailsRow, "Cost " + to_string(recipe.costIron) + " Fe  " +
-                                          to_string(recipe.costCopper) + " Cu  " +
-                                          to_string(recipe.costTin) + " Sn");
+                    const array<const char*, ORE_KIND_COUNT> oreNames = {"Iron", "Copper", "Tin", "Stone", "Coal"};
+                    for(int index = 0; index < ORE_KIND_COUNT; index++)
+                        listItem(index, to_string(index + 1) + "  " + oreNames[index]);
+                    listItem(ORE_KIND_COUNT, "0  Clear marker");
                 }
-                if(!craftNotice.empty())
-                    craftLine(detailsRow + 1, craftNotice, PLAYER_ATTR);
-                craftLine(detailsRow + 2, "W/S Select  Enter Craft  <Back");
+
+                if(!menuNotice.empty())
+                    writeText(listColumn, 9, menuNotice, listWidth, PLAYER_ATTR);
+                writeText(0, 10, "Left/Right Tab  W/S Select", width);
+                writeText(0, 11, "Enter Confirm   Esc Back", width);
             }
         }
         present();
