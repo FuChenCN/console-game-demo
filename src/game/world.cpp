@@ -45,6 +45,7 @@ void World::relayout(){
     rng.seed(seed);
     cells.assign(static_cast<size_t>(width) * static_cast<size_t>(height), 0);
     oreLeft.assign(static_cast<size_t>(width) * static_cast<size_t>(height), 0);
+    discovered.assign(static_cast<size_t>(width) * static_cast<size_t>(height), 0);
     remainResource = 0;
     pools.clear();
     //旧矿池的 id 会全部重排,矿机不能跨图保留,重铺时一律拆掉。
@@ -223,28 +224,35 @@ bool World::oreKindAt(int x, int y, OreKind& kind) const{
     return true;
 }
 
-std::optional<OrePosition> World::scanOre(int x, int y, OreKind kind) const{
+bool World::isDiscovered(int x, int y) const{
     if(!inBounds(x, y))
-        return std::nullopt;
+        return false;
+    return discovered[cellIndex(x, y, width)] != 0;
+}
 
-    std::optional<OrePosition> nearest;
-    int bestDistance = ORE_SCAN_RADIUS + 1;
-    for(int row = std::max(0, y - ORE_SCAN_RADIUS);
-        row <= std::min(height - 1, y + ORE_SCAN_RADIUS); row++){
-        const int dy = std::abs(row - y);
-        const int span = ORE_SCAN_RADIUS - dy;
-        for(int col = std::max(0, x - span); col <= std::min(width - 1, x + span); col++){
-            const uint16_t id = cells[cellIndex(col, row, width)];
-            if(id == 0 || pools[id - 1].kind != kind)
+int World::scanAll(int x, int y, int radius){
+    if(radius < 0 || !inBounds(x, y))
+        return 0;
+
+    int revealed = 0;
+    const int radiusSquared = radius * radius;
+    for(int row = std::max(0, y - radius);
+        row <= std::min(height - 1, y + radius); row++){
+        const int dy = row - y;
+        for(int col = std::max(0, x - radius);
+            col <= std::min(width - 1, x + radius); col++){
+            const int dx = col - x;
+            if(dx * dx + dy * dy > radiusSquared)
                 continue;
-            const int distance = std::abs(col - x) + dy;
-            if(distance < bestDistance){
-                bestDistance = distance;
-                nearest = OrePosition{col, row};
-            }
+            const size_t idx = cellIndex(col, row, width);
+            if(cells[idx] == 0 || discovered[idx] != 0)
+                continue;
+            discovered[idx] = 1;
+            if(oreLeft[idx] > 0)
+                revealed++;
         }
     }
-    return nearest;
+    return revealed;
 }
 
 bool World::collectAt(int x, int y){

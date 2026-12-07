@@ -2,7 +2,6 @@
 #define PYS_GAME_WORLD_H
 
 #include <cstdint>
-#include <optional>
 #include <random>
 #include <vector>
 
@@ -30,12 +29,7 @@ enum class OreKind : uint8_t{
 };
 
 inline constexpr int ORE_KIND_COUNT = 5;
-inline constexpr int ORE_SCAN_RADIUS = 48;
-
-struct OrePosition{
-    int x;
-    int y;
-};
+inline constexpr int ORE_SCAN_RADIUS = 8;
 
 //一次出手挖到的东西,按矿种分开计数。玩家一次只挖 1 个,矿机一次也只挖 1 个,
 //但接口按"一捆产出"来设计,以后加范围开采或双倍产出不用改签名。
@@ -161,6 +155,8 @@ struct World{
     //每个矿格还剩多少数据(1..ORE_PER_CELL)。cells 非零时这里一定大于 0;
     //挖到 0 时 cells 同步清零,两格数组永远同进同退。
     std::vector<uint8_t> oreLeft;
+    //雷达发现记录:1 = 这一格已经探测过,矿格可以显示;重铺地图会清空。
+    std::vector<uint8_t> discovered;
 
     int remainResource = 0;
     int resourceRate = 6;                        //资源密度百分比,调试模式可实时改
@@ -199,8 +195,12 @@ struct World{
     //这一格属于哪种矿;只有 hasResource 为真时返回 true。
     bool oreKindAt(int x, int y, OreKind& kind) const;
 
-    //按上下左右的移动步数找范围内最近的指定矿格。
-    std::optional<OrePosition> scanOre(int x, int y, OreKind kind) const;
+    //这一格是否已经被雷达探测过。未探测的矿格不显示。
+    bool isDiscovered(int x, int y) const;
+
+    //以 (x,y) 为圆心、radius 格为半径(圆形)扫描,把范围内的矿格标记为已发现。
+    //返回本次新发现的、当前有矿的格子数;重复扫描返回 0。
+    int scanAll(int x, int y, int radius);
 
     //采下脚下这一格:只有真的有资源才改动世界并返回 true。
     bool collectAt(int x, int y);
