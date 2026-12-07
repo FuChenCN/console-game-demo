@@ -194,15 +194,16 @@ bool updateDroneLogistics(World& world, int playerX, int playerY,
         for(DroneBase& base : world.droneBases){
             if(!inRange(base, playerX, playerY) || !inRange(base, furnace.x, furnace.y))
                 continue;
-            for(Drone& drone : base.drones){
-                if(drone.state != DroneState::idle)
-                    continue;
-                drone.state = DroneState::toPickup;
-                drone.targetFurnace = furnace.id;
-                resetMotion(drone);
-                changed = true;
-                break;
-            }
+            const auto drone = std::find_if(base.drones.begin(), base.drones.end(),
+                                            [](const Drone& candidate){
+                                                return candidate.state == DroneState::idle;
+                                            });
+            if(drone == base.drones.end())
+                continue;
+            drone->state = DroneState::toPickup;
+            drone->targetFurnace = furnace.id;
+            resetMotion(*drone);
+            changed = true;
             break;
         }
     }
