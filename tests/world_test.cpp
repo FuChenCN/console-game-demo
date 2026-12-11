@@ -427,22 +427,27 @@ int main(){
         check("remain equals the sum of pool remaining", sumRemaining(w) == w.remainResource);
     }
 
-    printf("\n=== ore scan respects range, kind and depletion ===\n");
+    printf("\n=== radar reveals hidden ore inside radius 8 only ===\n");
     {
         World w;
-        w.init(100, 1, 1, 1u);
-        const int targetX = cellX(w, w.pools.front().cells.front());
-        const int direction = targetX < 50 ? 1 : -1;
-        const int boundary = targetX + direction * ORE_SCAN_RADIUS;
-        const auto found = w.scanOre(boundary, 0, OreKind::Iron);
-        check("ore is found at the inclusive range limit",
-              found && found->x == targetX && found->y == 0);
-        check("ore one step beyond the limit is not found",
-              !w.scanOre(boundary + direction, 0, OreKind::Iron));
-        check("different ore kind is not returned",
-              !w.scanOre(targetX, 0, OreKind::Copper));
-        drainCell(w, targetX, 0);
-        check("exhausted ore is not returned", !w.scanOre(targetX, 0, OreKind::Iron));
+        w.init(32, 32, 100, 1u);
+        const int cx = 16;
+        const int cy = 16;
+        check("ore starts undiscovered", !w.isDiscovered(cx, cy));
+        const int revealed = w.scanAll(cx, cy, ORE_SCAN_RADIUS);
+        check("radar reveals ore", revealed > 0);
+        check("center ore is discovered", w.isDiscovered(cx, cy));
+        check("ore on the radius is discovered",
+              w.isDiscovered(cx + ORE_SCAN_RADIUS, cy));
+        check("ore one cell beyond the radius stays hidden",
+              !w.isDiscovered(cx + ORE_SCAN_RADIUS + 1, cy));
+        check("diagonal outside the circle stays hidden",
+              !w.isDiscovered(cx + 6, cy + 6));
+        check("second scan reports no new ore",
+              w.scanAll(cx, cy, ORE_SCAN_RADIUS) == 0);
+
+        w.relayout();
+        check("relayout clears radar discoveries", !w.isDiscovered(cx, cy));
     }
 
     printf("\n=== placeRig: keeps the ore under the rig, refuses invalid spots ===\n");
